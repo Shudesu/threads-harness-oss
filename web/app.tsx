@@ -1,3 +1,4 @@
+import { Dashboard } from "./dashboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import {
@@ -8,6 +9,7 @@ import {
   validEditor,
   type Editor,
 } from "./composer";
+import { Integrations } from "./integrations";
 import { Brand, Sidebar } from "./shell";
 import { Empty, Icon, Modal, Panel, Status } from "./ui";
 import { PostList } from "./post-list";
@@ -55,6 +57,13 @@ class ApiError extends Error {
 function savedKey() {
   try {
     return sessionStorage.getItem("threads_api_key") ?? "";
+  } catch {
+    return "";
+  }
+}
+function savedSelected() {
+  try {
+    return sessionStorage.getItem("threads_selected_account") ?? "";
   } catch {
     return "";
   }
@@ -166,6 +175,7 @@ export function App() {
     selection.current = "";
     try {
       sessionStorage.removeItem("threads_api_key");
+      sessionStorage.removeItem("threads_selected_account");
     } catch {
       /* storage unavailable */
     }
@@ -206,12 +216,15 @@ export function App() {
       rows: Account[] = await api("/accounts");
     if (generation !== epoch.current) return;
     const id =
-      rows.find((a) => a.id === (preferredId ?? selection.current))?.id ??
+      rows.find(
+        (a) => a.id === (preferredId ?? (selection.current || savedSelected())),
+      )?.id ??
       rows.find((a) => a.status === "connected")?.id ??
       rows[0]?.id ??
       "";
     try {
       sessionStorage.setItem("threads_api_key", key);
+      sessionStorage.setItem("threads_selected_account", id);
     } catch {
       /* keep this in-memory session */
     }
@@ -293,6 +306,11 @@ export function App() {
     void run(async () => {
       epoch.current++;
       selection.current = id;
+      try {
+        sessionStorage.setItem("threads_selected_account", id);
+      } catch {
+        /* optional UI preference */
+      }
       setSelected(id);
       setPosts([]);
       setOverview(null);
@@ -363,7 +381,7 @@ export function App() {
   };
   const fetchInsights = (post: Post) =>
     void run(async () => {
-      await api(`/posts/${post.id}/insights`, "POST");
+      await api(`/posts/${post.id}/insights`, "POST", { accountId: selected });
       await refresh(selected);
       setNotice("インサイトを更新しました。");
     });
@@ -399,7 +417,9 @@ export function App() {
         const result = await api(
           `/posts/${dialog.group.head.id}/queue`,
           "POST",
-          scheduledAt ? { scheduledAt } : {},
+          scheduledAt
+            ? { scheduledAt, accountId: selected }
+            : { accountId: selected },
         );
         setLimits(result.limits);
         setNotice(
@@ -411,7 +431,9 @@ export function App() {
       } else if (dialog.kind === "cancel" || dialog.kind === "archive") {
         if (!dialog.group.head)
           throw new Error("連投の先頭から操作してください。");
-        await api(`/posts/${dialog.group.head.id}/${dialog.kind}`, "POST", {});
+        await api(`/posts/${dialog.group.head.id}/${dialog.kind}`, "POST", {
+          accountId: selected,
+        });
         setNotice(
           dialog.kind === "cancel"
             ? "予約を取り消し、下書きに戻しました。"
@@ -639,7 +661,7 @@ export function App() {
             </h1>
             <p>
               {pages[page].description}
-              {activeAccount && (
+              {activeAccount && page !== "dashboard" && (
                 <span className="page-account">
                   {" "}
                   · @{activeAccount.username}
@@ -648,7 +670,10 @@ export function App() {
             </p>
           </div>
           <div className="button-row">
-            {page !== "compose" && page !== "accounts" && newButton}
+            {page !== "compose" &&
+              page !== "accounts" &&
+              page !== "dashboard" &&
+              newButton}
             <Button disabled={busy} onClick={() => void run(() => refresh())}>
               更新
             </Button>
@@ -669,7 +694,7 @@ export function App() {
             {pollError}
           </div>
         )}
-        {needsAttention && page !== "accounts" && (
+        {needsAttention && page !== "accounts" && page !== "dashboard" && (
           <div className="alert alert-warning row-between">
             <span>{attention}</span>
             <Button size="sm" onClick={() => navigate("accounts")}>
@@ -678,123 +703,32 @@ export function App() {
           </div>
         )}
         {page === "dashboard" && (
-          <>
-            {!activeAccount ? (
-              <Panel>{accountEmpty}</Panel>
-            ) : (
-              <>
-                <div className="stats-grid">
-                  {(
-                    [
-                      {
-                        title: "下書き",
-                        count: overview?.drafts,
-                        to: "posts",
-                        filter: "draft",
-                        icon: "posts",
-                      },
-                      {
-                        title: "公開待ち・処理中",
-                        count: overview?.queued,
-                        to: "schedule",
-                        filter: "queued",
-                        icon: "schedule",
-                      },
-                      {
-                        title: "公開済み",
-                        count: overview?.published,
-                        to: "posts",
-                        filter: "published",
-                        icon: "check",
-                      },
-                      {
-                        title: "要確認・停止",
-                        count: overview?.needsReview,
-                        to: "posts",
-                        filter: "review",
-                        icon: "help",
-                      },
-                    ] as const
-                  ).map((stat) => (
-                    <button
-                      className="stat-card"
-                      key={stat.title}
-                      onClick={() => {
-                        setFilter(stat.filter);
-                        setSearch("");
-                        navigate(stat.to);
-                      }}
-                    >
-                      <div className="row-between">
-                        <span>{stat.title}</span>
-                        <span className="stat-icon">
-                          <Icon name={stat.icon} />
-                        </span>
-                      </div>
-                      <strong>{numberLabel(stat.count)}</strong>
-                      <span className="stat-link">
-                        一覧を見る <Icon name="arrow" size={16} />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p className="field-help stats-note">
-                  選択中のアカウントの件数です。連投は各投稿を1件として数え、非表示の原稿は含みません。
-                </p>
-                <div className="dashboard-grid">
-                  <Panel
-                    title="最近の投稿"
-                    action={
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setFilter("all");
-                          setSearch("");
-                          navigate("posts");
-                        }}
-                      >
-                        すべて見る
-                      </Button>
-                    }
-                  >
-                    {groups.length ? (
-                      <PostList
-                        groups={groups.slice(0, 4)}
-                        {...listProps}
-                        compact
-                      />
-                    ) : (
-                      <Empty
-                        title="まだ投稿がありません"
-                        description="最初の原稿を下書きに保存しましょう。"
-                        action={newButton}
-                      />
-                    )}
-                  </Panel>
-                  <div className="stack">
-                    {quotaPanel}
-                    <Panel title="接続アカウント">
-                      <div className="preview-account">
-                        <span className="account-avatar">@</span>
-                        <div>
-                          <strong>@{activeAccount.username}</strong>
-                          <Status status={activeAccount.status} />
-                        </div>
-                      </div>
-                      <p className="small muted">
-                        トークン期限:{" "}
-                        {dateLabel(activeAccount.token_expires_at)}
-                      </p>
-                      <Button onClick={() => navigate("accounts")}>
-                        アカウント設定
-                      </Button>
-                    </Panel>
-                  </div>
-                </div>
-              </>
-            )}
-          </>
+          <Dashboard
+            account={activeAccount}
+            accountCount={accounts.length}
+            overview={overview}
+            groups={groups}
+            busy={busy}
+            unsaved={dirty}
+            navigate={(next, nextFilter) => {
+              if (nextFilter) setFilter(nextFilter);
+              setSearch("");
+              navigate(next);
+            }}
+            startNew={startNew}
+            openGroup={(group) => {
+              setFilter("all");
+              setSearch("");
+              navigate("posts");
+              window.requestAnimationFrame(() => {
+                const target = document.getElementById(
+                  `post-group-${group.id}`,
+                );
+                target?.focus({ preventScroll: true });
+                target?.scrollIntoView?.({ block: "center" });
+              });
+            }}
+          />
         )}
         {(page === "posts" || page === "schedule") && (
           <Panel>
@@ -981,6 +915,52 @@ export function App() {
               </Panel>
             </>
           ))}
+        {page === "integrations" && (
+          <Integrations accounts={accounts} selected={selected} />
+        )}
+        {page === "accounts" && (
+          <Panel
+            title={`アカウント一覧（${accounts.length}件）`}
+            description="同じ運用者のアカウントを追加できます。別のお客様は環境を分けてください。"
+            className="account-directory"
+          >
+            <div className="account-directory-list">
+              {accounts.map((account) => (
+                <article
+                  key={account.id}
+                  className={
+                    selected === account.id
+                      ? "account-directory-row selected-account"
+                      : "account-directory-row"
+                  }
+                >
+                  <div>
+                    <strong>@{account.username}</strong>
+                    <Status status={account.status} />
+                    <p className="field-help">
+                      ID: <code>{account.id}</code> · 未処理{" "}
+                      {account.pending_count}件
+                    </p>
+                    <p className="field-help">
+                      トークン期限: {dateLabel(account.token_expires_at)}
+                    </p>
+                  </div>
+                  <Button
+                    disabled={busy || selected === account.id}
+                    onClick={() => choose(account.id)}
+                  >
+                    {selected === account.id
+                      ? "操作中"
+                      : "このアカウントを操作"}
+                  </Button>
+                </article>
+              ))}
+            </div>
+            <p className="field-help">
+              追加するアカウントのトークンを、下の接続フォームに入力してください。同じアカウントなら再接続になります。保存しただけでは投稿しません。
+            </p>
+          </Panel>
+        )}
         {page === "accounts" && (
           <div className="settings-grid">
             <div className="stack">

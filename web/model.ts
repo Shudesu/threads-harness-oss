@@ -1,11 +1,17 @@
 import { validMedia, type MediaItem } from "../shared/media.mjs";
 export type Page =
-  "dashboard" | "posts" | "compose" | "schedule" | "insights" | "accounts";
+  | "dashboard"
+  | "posts"
+  | "compose"
+  | "schedule"
+  | "insights"
+  | "accounts"
+  | "integrations";
 export type Filter = "all" | "draft" | "queued" | "published" | "review";
 export const pages: Record<Page, { title: string; description: string }> = {
   dashboard: {
     title: "ダッシュボード",
-    description: "投稿の状況と、次に必要な操作を確認できます。",
+    description: "投稿の準備と公開状況を、ひと目で確認。",
   },
   posts: {
     title: "投稿管理",
@@ -23,6 +29,10 @@ export const pages: Record<Page, { title: string; description: string }> = {
     title: "インサイト",
     description: "公開した投稿の反応を確認できます。",
   },
+  integrations: {
+    title: "MCP・API連携",
+    description: "AIエージェントと外部ツールから、この環境を操作できます。",
+  },
   accounts: {
     title: "アカウント設定",
     description: "Threadsとの接続、権限、有効期限を管理します。",
@@ -34,6 +44,7 @@ export type Account = {
   status: string;
   queue_paused: number;
   pending_count: number;
+  held_count?: number;
   token_expires_at: string | null;
   data_access_expires_at: string | null;
   permissions_checked_at: string | null;
@@ -76,6 +87,9 @@ export type Overview = Metrics & {
   needsReview: number;
   measured: number;
   insightsUpdatedAt: string | null;
+  processing: number;
+  nextScheduledAt: string | null;
+  lastPublishedAt: string | null;
 };
 export type Limits = {
   posts: { remaining: number; total: number };
