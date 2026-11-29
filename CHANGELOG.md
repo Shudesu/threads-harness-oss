@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-11-16
+
+- Resume queues safely on reconnect: saving a token for a paused account releases the pause and resumes future reservations only. Overdue reservations (scheduled time already past) stay held per post and publish only after an explicitly confirmed resume. Cancelling or re-queueing clears the hold.
+- Require `threads_manage_replies` at connection time so replies and chain posts stop failing at publication time. Missing permissions keep failing the connection check with the named scope.
+- Add the per-account connection health contract `GET /api/connection-health` (`threads.token.expiry`, `threads.scopes`, `threads.queue.paused`, each with summary/evidence/nextAction) and the MCP `threads_connection_health` read tool. The dashboard next action now surfaces held overdue reservations.
+- Add a daily token expiry check (wrangler cron trigger plus `scheduled` handler) that re-verifies saved tokens through Meta, warns 7 days before expiry and stores the latest health snapshot per account (`threads_health_checks`).
+- Migration 0008 adds `threads_posts.paused_hold` and the health snapshot table. Apply before deploying; no existing rows change behavior until their account reconnects.
+
+## 0.2.1 — 2026-10-27
+
+- Simplify the dashboard around the selected account and one context-aware next action. Prioritize connection/expiry problems, uncertain publications, paused reservations and unsaved drafts.
+- Use three clear status totals, compact recent activity, saved reaction metrics and explicit scheduling/connection details. Keep the availability notice secondary. No invented trend charts or live-metric claims.
+- Extend the account overview with processing count, next queued time and last publication receipt across all non-archived rows. No schema migration or publisher changes.
+
+## 0.2.0 — 2026-10-26
+
+- Begin regular availability of the implemented Threads features; retain explicit OAuth, refresh, upload and scheduling limitations.
+- Add multi-account directory/session selection and an MCP/API setup page. Account-scoped drafts, metrics and schedulers remain isolated within the workspace admin boundary.
+- Publish OpenAPI 3.1, cursor-paginated post listing and account-specific single-post retrieval. Optional accountId on legacy post mutations prevents accidental wrong-account operations.
+- Expand local stdio MCP to 16 tools, default to read-only, require accountId for post mutations and verify target ownership before writes. MCP list output is now items/pagination. No database migration.
+
 ## 0.1.5 — 2026-10-26
 
 - Align the Threads console with the Harness sidebar, account switcher, mobile menu, page headers, cards and Kumo controls. Separate dashboard, posts, composer, schedule, insights and account settings.
