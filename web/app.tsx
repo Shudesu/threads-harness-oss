@@ -1,5 +1,7 @@
 import { Dashboard } from "./dashboard";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ThreadsTokenGuide, TokenFeedback } from "./connect-guide";
+import { inspectThreadsToken } from "./connect-hints";
 import { Button } from "@cloudflare/kumo/components/button";
 import {
   Composer,
@@ -68,6 +70,14 @@ function savedSelected() {
     return "";
   }
 }
+const cloudResultMessages: Record<string, string> = {
+  denied: "Threadsでの許可が行われませんでした。もう一度お試しいただくか、トークンを入力して接続してください。",
+  failed: "Threadsとの接続に失敗しました。もう一度お試しいただくか、トークンを入力して接続してください。",
+  invalid_state: "接続の確認に失敗しました。もう一度「Threadsでログイン」からやり直してください。",
+  tenant_unavailable: "この環境は現在Cloudログインを利用できません。トークンを入力して接続してください。",
+  login_required: "Cloudにログインしてから、もう一度お試しください。",
+  not_configured: "Cloudログインはまだ設定されていません。トークンを入力して接続してください。",
+};
 const MANUAL =
   "https://github.com/Shudesu/threads-harness-oss/blob/main/docs/manual/";
 
@@ -93,7 +103,12 @@ export function App() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
-    [pollError, setPollError] = useState("");
+    [pollError, setPollError] = useState(""),
+    [cloud, setCloud] = useState<{ available: boolean; startUrl: string | null }>({
+      available: false,
+      startUrl: null,
+    }),
+    [cloudMessage, setCloudMessage] = useState("");
   const [dialog, setDialog] = useState<ActionDialog | null>(null),
     [scheduleMode, setScheduleMode] = useState(false),
     [schedule, setSchedule] = useState("");
@@ -116,7 +131,14 @@ export function App() {
       expiring ||
       !activeAccount.token_expires_at ||
       !activeAccount.permissions_checked_at);
-  const attention = !accountConnected
+  const renewalFailed = /^(cloud_reconnect_required|token_refresh_)/.test(
+    activeAccount?.last_error_code ?? "",
+  );
+  const attention = renewalFailed
+    ? activeAccount?.last_error_code === "cloud_reconnect_required"
+      ? "Cloud側の接続が切れています。「Threadsでログイン」からもう一度接続してください。下書きと予約は保持されています。"
+      : "トークンの自動更新に失敗しました。新しいトークンを入力するか「Threadsでログイン」で再接続してください。下書きと予約は保持されています。"
+    : !accountConnected
     ? "Threadsへの再接続が必要です。下書きと公開履歴は保持されています。"
     : activeAccount?.queue_paused
       ? "予約を一時停止しています。残っている原稿を確認してから再開してください。"
@@ -235,10 +257,69 @@ export function App() {
     setConnected(true);
     await refresh(id);
   };
+  /** Cloud login: report the return result and pull once when nothing is connected, after a return, or when Cloud-managed tokens need attention. */
+  const cloudAutoSync = async () => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("connect") === "threads" ? params.get("result") : null;
+    if (result) {
+      params.delete("connect");
+      params.delete("result");
+      params.delete("tenant");
+      const rest = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`,
+      );
+    }
+    let status: { available: boolean; startUrl: string | null };
+    try {
+      status = await api(
+        `/cloud-connect/status?return=${encodeURIComponent(`${window.location.origin}/`)}`,
+      );
+    } catch {
+      return;
+    }
+    setCloud(status);
+    const reason = result && cloudResultMessages[result];
+    if (reason) setCloudMessage(reason);
+    if (!status.available || (result && result !== "connected")) return;
+    const rows: Account[] = await api("/accounts");
+    const soon = Date.now() + 86400000;
+    const stale = rows.some(
+      (a) =>
+        a.source === "cloud" &&
+        (a.status === "reauth_required" ||
+          (a.token_expires_at && Date.parse(a.token_expires_at) <= soon)),
+    );
+    if (result !== "connected" && rows.some((a) => a.status === "connected") && !stale) return;
+    try {
+      const synced = await api("/cloud-connect/sync", "POST", {
+        explicit: result === "connected",
+      });
+      if (synced.result === "connected") {
+        await login(synced.id);
+        setCloudMessage("");
+        setNotice("Threadsアカウントを接続しました。");
+      } else if (result === "connected") {
+        setCloudMessage(
+          "接続を確認できませんでした。もう一度「Threadsでログイン」をお試しいただくか、トークンを入力して接続してください。",
+        );
+      }
+    } catch {
+      setCloudMessage(
+        "Cloudからの接続取得に失敗しました。時間を置いて再度お試しいただくか、トークンを入力して接続してください。",
+      );
+    }
+  };
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
-    if (key) void run(() => login()).finally(() => setBooting(false));
+    if (key)
+      void run(async () => {
+        await login();
+        await cloudAutoSync();
+      }).finally(() => setBooting(false));
     else setBooting(false);
     // The first render consumes an SSO session key once. Subsequent keys use the form.
   }, []);
@@ -579,7 +660,10 @@ export function App() {
                 className="form-stack"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void run(() => login());
+                  void run(async () => {
+                    await login();
+                    await cloudAutoSync();
+                  });
                 }}
               >
                 <label className="field">
@@ -1054,7 +1138,9 @@ export function App() {
                       </Button>
                     </div>
                     <p className="field-help">
-                      トークンの自動更新はありません。期限前に新しいトークンで接続を更新してください。
+                      {activeAccount.source === "cloud"
+                        ? "このアカウントのトークンはCloudが自動更新します。"
+                        : "手入力のトークンは期限が近づくと自動更新します（残り約14日から）。更新に失敗した場合は再接続が必要です。"}
                     </p>
                     <div className="danger-zone">
                       <span className="small">
@@ -1088,6 +1174,25 @@ export function App() {
               </Panel>
               {quotaPanel}
             </div>
+            <div className="stack">
+            {cloud.available && cloud.startUrl && (
+              <Panel
+                title="Threadsでログイン"
+                description="トークンを貼り付けず、Threadsで「許可」するだけで接続できます。"
+              >
+                {cloudMessage && (
+                  <p role="alert" className="inline-alert alert-warning">
+                    {cloudMessage}
+                  </p>
+                )}
+                <a className="text-link" href={cloud.startUrl}>
+                  Threadsでログイン
+                </a>
+                <p className="field-help">
+                  接続後のトークン更新はCloudが行います。ログインできない場合は、右のフォームから従来どおりトークンで接続できます。
+                </p>
+              </Panel>
+            )}
             <Panel
               title="Threadsアカウントを接続・更新"
               description="Metaで発行したThreadsユーザーアクセストークンを使います。"
@@ -1097,6 +1202,7 @@ export function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!token || busy) return;
+                  if (inspectThreadsToken(token).level === "error") return;
                   if (
                     dirty &&
                     !window.confirm(
@@ -1106,7 +1212,7 @@ export function App() {
                     return;
                   void run(async () => {
                     const profile = await api("/accounts", "POST", {
-                      accessToken: token,
+                      accessToken: inspectThreadsToken(token).normalized,
                     });
                     setToken("");
                     clearEditor();
@@ -1125,16 +1231,18 @@ export function App() {
                     disabled={busy}
                   />
                 </label>
+                <TokenFeedback value={token} />
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={busy || !token}
+                  disabled={busy || !token || inspectThreadsToken(token).level === "error"}
                 >
                   接続を確認して保存
                 </Button>
                 <p className="field-help">
                   同じアカウントなら、履歴を保持して接続を更新します。接続しただけでは投稿されません。
                 </p>
+                <ThreadsTokenGuide />
                 <a
                   className="text-link"
                   href={`${MANUAL}02-meta-app.md`}
@@ -1149,11 +1257,12 @@ export function App() {
                     threads_basic / threads_content_publish /
                     threads_manage_insights が必要です。連投には
                     threads_manage_replies
-                    も追加してください。OAuthログイン・自動更新には未対応です。テスター以外は管理者による診断用アプリトークンの設定が必要です。
+                    も追加してください。テスター以外は管理者による診断用アプリトークンの設定が必要です。
                   </p>
                 </details>
               </form>
             </Panel>
+            </div>
           </div>
         )}
       </main>
