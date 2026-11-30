@@ -53,13 +53,18 @@ const post = (id: string, extra: Partial<Post> = {}): Post => ({
 let posts: Post[],
   accounts: Account[],
   calls: { path: string; method: string; body: any }[],
-  fetcher: any;
+  fetcher: any,
+  cloudStatus: { available: boolean; startUrl: string | null },
+  syncResult: string;
 const writes = () => calls.filter((c) => c.method !== "GET");
 beforeEach(() => {
   sessionStorage.clear();
   sessionStorage.setItem("threads_api_key", "fixture-key");
   window.location.hash = "";
   posts = [];
+  cloudStatus = { available: false, startUrl: null };
+  syncResult = "connected";
+  window.history.replaceState(null, "", "/");
   accounts = [{ ...account }];
   calls = [];
   vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(
@@ -87,7 +92,12 @@ beforeEach(() => {
         new URL(input, "https://fixture.test").searchParams.get("accountId"),
     );
     if (path === "/api/accounts" && method === "GET") data = accounts;
-    else if (path.startsWith("/api/posts?")) data = scopedPosts;
+    else if (path.startsWith("/api/cloud-connect/status"))
+      data = cloudStatus;
+    else if (path === "/api/cloud-connect/sync" && method === "POST") {
+      if (!accounts.length) accounts = [{ ...account }];
+      data = { result: syncResult, id: "123", username: account.username };
+    } else if (path.startsWith("/api/posts?")) data = scopedPosts;
     else if (path.startsWith("/api/overview?"))
       data = {
         total: scopedPosts.length,
@@ -490,4 +500,67 @@ it("shows a readonly MCP configuration without embedding the session credential"
       .getAttribute("href"),
   ).toBe("/openapi.json");
   expect(writes()).toHaveLength(0);
+});
+
+it("keeps manual-token only UI when Cloud login is not configured", async () => {
+  await openApp();
+  nav("アカウント設定");
+  expect(screen.queryByRole("link", { name: "Threadsでログイン" })).toBeNull();
+  expect(screen.getByText("Threadsアクセストークン")).toBeTruthy();
+  expect(calls.some((c) => c.path === "/api/cloud-connect/sync")).toBe(false);
+});
+it("shows the login button first and pulls once automatically when Cloud is configured and nothing is connected", async () => {
+  accounts = [];
+  cloudStatus = {
+    available: true,
+    startUrl: "https://cloud.example.com/go?tenant=t&return=https%3A%2F%2Ffixture.test%2F",
+  };
+  render(<App />);
+  await waitFor(() =>
+    expect(calls.filter((c) => c.path === "/api/cloud-connect/sync")).toHaveLength(1),
+  );
+  await screen.findByText("Threadsアカウントを接続しました。");
+  nav("アカウント設定");
+  expect(
+    screen.getByRole("link", { name: "Threadsでログイン" }).getAttribute("href"),
+  ).toBe(cloudStatus.startUrl);
+});
+it("does not auto-pull when an account is already connected, and explains a denied return", async () => {
+  cloudStatus = { available: true, startUrl: "https://cloud.example.com/go?tenant=t" };
+  window.history.replaceState(null, "", "/?connect=threads&result=denied&tenant=t");
+  await openApp();
+  expect(calls.some((c) => c.path === "/api/cloud-connect/sync")).toBe(false);
+  expect(window.location.search).toBe("");
+  nav("アカウント設定");
+  expect(document.body.textContent).toContain("許可が行われませんでした");
+  expect(document.body.textContent).toContain("トークンを入力して接続");
+});
+it("pulls after a connected return and warns when renewal failed", async () => {
+  accounts = [{ ...account, status: "reauth_required", last_error_code: "token_refresh_failed", last_error_kind: "token_invalid" }];
+  cloudStatus = { available: true, startUrl: "https://cloud.example.com/go?tenant=t" };
+  window.history.replaceState(null, "", "/?connect=threads&result=connected&tenant=t");
+  render(<App />);
+  await waitFor(() =>
+    expect(calls.filter((c) => c.path === "/api/cloud-connect/sync")).toHaveLength(1),
+  );
+});
+it("warns about a failed token renewal on the account page", async () => {
+  accounts = [{ ...account, status: "reauth_required", last_error_code: "token_refresh_failed", last_error_kind: "token_invalid" }];
+  await openApp();
+  nav("アカウント設定");
+  expect(document.body.textContent).toContain("トークンの自動更新に失敗しました");
+});
+
+it("initializes Cloud login after signing in with the API key form", async () => {
+  sessionStorage.clear();
+  cloudStatus = { available: true, startUrl: "https://cloud.example.com/go?tenant=t" };
+  render(<App />);
+  fireEvent.change(screen.getByLabelText(/APIキー/), { target: { value: "typed-key" } });
+  fireEvent.submit(screen.getByLabelText(/APIキー/).closest("form")!);
+  await screen.findByRole("heading", { name: "ダッシュボード", level: 1 });
+  await waitFor(() =>
+    expect(calls.some((c) => c.path.startsWith("/api/cloud-connect/status"))).toBe(true),
+  );
+  nav("アカウント設定");
+  expect(screen.getByRole("link", { name: "Threadsでログイン" })).toBeTruthy();
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { readFileSync } from 'node:fs';
-import { app, processPost, ThreadsPublisher, runDailyConnectionCheck } from '../src/index';
+import { app, processPost, ThreadsPublisher, runDailyConnectionCheck, runTokenRenewal } from '../src/index';
 import { seal, unseal, ThreadsApi, ThreadsError } from '../src/threads';
 import { signAdminSsoToken } from '../src/admin-sso-token';
 
@@ -24,6 +24,7 @@ beforeEach(async () => {
   sqlite.exec(readFileSync(new URL('../migrations/0006_publication_safety.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0007_media.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0008_safe_resume.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0009_cloud_connect.sql', import.meta.url), 'utf8'));
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (String(url).includes('/threads_publishing_limit')) return Response.json({ data: [{ quota_usage: 0, config: { quota_total: 250, quota_duration: 86400 }, reply_quota_usage: 0, reply_config: { quota_total: 1000, quota_duration: 86400 } }] });
     throw new Error('Unexpected external request in test');
@@ -511,6 +512,7 @@ describe('daily token expiry check', () => {
     expect(account.token_expires_at).toBeTruthy();
     expect(account.permissions_checked_at).toBeTruthy();
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM threads_health_checks').get()).toMatchObject({ n: 1 });
+    sqlite.prepare('UPDATE threads_accounts SET token_expires_at=?').run(new Date(Date.now() + 40 * 86400000).toISOString());
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 190, error_subcode: 463, message: 'never expose this token' } }, { status: 400 })));
     await runDailyConnectionCheck(env);
     account = sqlite.prepare('SELECT status,queue_paused,last_error_code FROM threads_accounts WHERE id=?').get('123') as any;
@@ -953,4 +955,170 @@ it('returns the next queued time and last publication across the whole account, 
  const result=(await (await request('/overview?accountId=123')).json() as any).data;
  expect(result).toMatchObject({queued:3,processing:1,nextScheduledAt:'2099-01-01T00:00:00Z',lastPublishedAt:'2026-10-26T01:02:03Z'});
  const page=(await (await request('/posts?accountId=123')).json() as any).data;expect(page.some((p:any)=>p.id==='old-future')).toBe(false);
+});
+
+describe('Cloud login connection and token renewal', () => {
+  const cloudEnv = () => Object.assign(env, { CLOUD_CONNECT_URL: 'https://cloud.example.com', CLOUD_CONNECT_TENANT_ID: 'tenant-1', PROVIDER_CONNECT_SECRET: 'cloud-secret-value' });
+  const cloudFetch = (cloudResponse: () => Response | Promise<Response>, extra: Record<string, unknown> = {}) => {
+    const fetcher = mockConnection(extra);
+    const base = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (url: string, init?: any) => url.startsWith('https://cloud.example.com/') ? cloudResponse() : base(url));
+    return fetcher;
+  };
+  const connected = (extra: Record<string, unknown> = {}) => () => Response.json({ connected: true, provider: 'threads', accountLabel: 'owner', accountId: '123', accessToken: 'cloud-token-xyz', expiresAt: Date.now() + 3600000, ...extra });
+  const account = () => sqlite.prepare('SELECT * FROM threads_accounts WHERE id=?').get('123') as any;
+
+  it('reports availability and a return-bound start URL only when Cloud is configured', async () => {
+    expect(await (await request('/cloud-connect/status')).json()).toEqual({ success: true, data: { available: false, startUrl: null } });
+    cloudEnv();
+    const data = (await (await request('/cloud-connect/status?return=' + encodeURIComponent('https://test/'))).json() as any).data;
+    expect(data.available).toBe(true);
+    const url = new URL(data.startUrl);
+    expect(url.origin + url.pathname).toBe('https://cloud.example.com/api/my/connect/threads/go');
+    expect(url.searchParams.get('tenant')).toBe('tenant-1');
+    expect(url.searchParams.get('return')).toBe('https://test/');
+    expect(data.startUrl).not.toContain('cloud-secret-value');
+    expect((await (await request('/cloud-connect/status?return=' + encodeURIComponent('https://evil.example/'))).json() as any).data.startUrl).toBeNull();
+    expect((await request('/cloud-connect/status', 'GET', undefined, false)).status).toBe(401);
+  });
+  it('pulls with tenant headers, upserts the existing account as cloud-sourced and never leaks the token', async () => {
+    cloudEnv();
+    const fetcher = cloudFetch(connected());
+    const response = await request('/cloud-connect/sync', 'POST');
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain('cloud-token-xyz');
+    expect(JSON.parse(text).data).toMatchObject({ result: 'connected', id: '123', changed: true });
+    const call = fetcher.mock.calls.find(c => String(c[0]).startsWith('https://cloud.example.com/'))!;
+    expect(call[0]).toBe('https://cloud.example.com/api/tenant/connect/threads');
+    expect((call[1] as any).headers).toEqual({ 'X-Tenant-Id': 'tenant-1', Authorization: 'Bearer cloud-secret-value' });
+    expect(account()).toMatchObject({ source: 'cloud', status: 'connected' });
+    expect(await unseal(account().token_cipher, secret)).toBe('cloud-token-xyz');
+    expect(row().text).toBe('Hello');
+    expect(JSON.stringify((await (await request('/accounts')).json() as any))).not.toContain('cloud-token-xyz');
+  });
+  it('resolves the account through /me when Cloud returns no accountId and rejects a mismatched id', async () => {
+    cloudEnv();
+    cloudFetch(connected({ accountId: null }));
+    expect((await (await request('/cloud-connect/sync', 'POST')).json() as any).data.id).toBe('123');
+    cloudFetch(connected({ accountId: '999' }));
+    expect((await request('/cloud-connect/sync', 'POST')).status).toBe(422);
+  });
+  it('handles not configured, not connected, 401 and network failure without changing accounts', async () => {
+    expect((await (await request('/cloud-connect/sync', 'POST')).json() as any).data.result).toBe('not_configured');
+    cloudEnv();
+    for (const [make, result] of [
+      [() => Response.json({ connected: false, status: 'revoked' }), 'not_connected'],
+      [() => Response.json({ error: 'unauthorized' }, { status: 401 }), 'unauthorized'],
+      [() => { throw new Error('network cloud-secret-value'); }, 'unavailable'],
+      [() => new Response('oops', { status: 500 }), 'unavailable'],
+    ] as const) {
+      cloudFetch(make);
+      const response = await request('/cloud-connect/sync', 'POST');
+      const text = await response.text();
+      expect(JSON.parse(text).data.result).toBe(result);
+      expect(text).not.toContain('cloud-secret-value');
+    }
+    expect(account().source).toBe('manual');
+  });
+  it('daily run flags Cloud accounts that are disconnected on Cloud and skips re-verifying them', async () => {
+    cloudEnv();
+    cloudFetch(connected());
+    await request('/cloud-connect/sync', 'POST');
+    const fetcher = cloudFetch(() => Response.json({ connected: false, status: 'refresh_failed' }));
+    await runDailyConnectionCheck(env);
+    expect(account()).toMatchObject({ status: 'reauth_required', queue_paused: 1, last_error_code: 'cloud_reconnect_required' });
+    expect(fetcher.mock.calls.some(c => String(c[0]).includes('/debug_token'))).toBe(false);
+    // The UI shows it as needing reconnect, and a later successful Cloud login restores it.
+    expect((await (await request('/accounts')).json() as any).data[0].status).toBe('reauth_required');
+    cloudFetch(connected({ accessToken: 'cloud-token-2' }));
+    await runDailyConnectionCheck(env);
+    expect(account()).toMatchObject({ status: 'connected', last_error_code: null });
+    expect(await unseal(account().token_cipher, secret)).toBe('cloud-token-2');
+  });
+  it('daily run re-pulls a changed Cloud token but leaves an unchanged one alone, and picks up a Cloud-only connection', async () => {
+    cloudEnv();
+    cloudFetch(connected());
+    await runDailyConnectionCheck(env); // existing manual account becomes Cloud-managed
+    expect(account().source).toBe('cloud');
+    const before = account().token_cipher;
+    const fetcher = cloudFetch(connected());
+    await runDailyConnectionCheck(env);
+    expect(account().token_cipher).toBe(before);
+    expect(fetcher.mock.calls.filter(c => String(c[0]).includes('/me?')).length).toBe(1); // only the daily recheck
+  });
+  it('background pulls never revive a locally disconnected account or undo an operator pause; an explicit login does', async () => {
+    cloudEnv();
+    cloudFetch(connected());
+    await request('/cloud-connect/sync', 'POST');
+    await request('/accounts/123/disconnect', 'POST');
+    for (const run of [() => request('/cloud-connect/sync', 'POST'), () => runDailyConnectionCheck(env)]) {
+      cloudFetch(connected({ accessToken: 'rotated-token' }));
+      await run();
+      expect(account()).toMatchObject({ status: 'disconnected', queue_paused: 1, token_cipher: null });
+    }
+    cloudFetch(connected({ accessToken: 'explicit-token' }));
+    const explicit = await (await request('/cloud-connect/sync', 'POST', { explicit: true })).json() as any;
+    expect(explicit.data).toMatchObject({ result: 'connected', changed: true });
+    expect(account()).toMatchObject({ status: 'connected', queue_paused: 0 });
+  });
+  it('token rotation keeps an operator queue pause (resume stays explicit)', async () => {
+    cloudEnv();
+    cloudFetch(connected());
+    await request('/cloud-connect/sync', 'POST');
+    sqlite.prepare('UPDATE threads_accounts SET queue_paused=1').run();
+    cloudFetch(connected({ accessToken: 'rotated-token' }));
+    await runDailyConnectionCheck(env);
+    expect(await unseal(account().token_cipher, secret)).toBe('rotated-token');
+    expect(account()).toMatchObject({ status: 'connected', queue_paused: 1 });
+  });
+  it('a late refresh failure does not flag an account whose token was replaced meanwhile', async () => {
+    sqlite.prepare('UPDATE threads_accounts SET token_expires_at=?').run(new Date(Date.now() + 5 * 86400000).toISOString());
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (String(url).includes('refresh_access_token')) {
+        sqlite.prepare('UPDATE threads_accounts SET token_cipher=?').run('replaced-cipher'); // operator reconnects mid-flight
+        return Response.json({ error: {} }, { status: 400 });
+      }
+      throw new Error('unexpected');
+    }));
+    await runTokenRenewal(env);
+    expect(account()).toMatchObject({ status: 'connected', queue_paused: 0, last_error_code: null });
+  });
+  it('refreshes a pasted long-lived token in its last 14 days via graph.threads.com', async () => {
+    sqlite.prepare('UPDATE threads_accounts SET token_expires_at=?').run(new Date(Date.now() + 10 * 86400000).toISOString());
+    const fetcher = mockConnection({ expires_at: Math.floor(Date.now() / 1000) + 5184000 });
+    const base = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (url: string, init?: any) => url.startsWith('https://graph.threads.com/refresh_access_token') ? Response.json({ access_token: 'renewed-token', token_type: 'bearer', expires_in: 5184000 }) : base(url));
+    await runDailyConnectionCheck(env);
+    const refresh = fetcher.mock.calls.find(c => String(c[0]).includes('refresh_access_token'))!;
+    expect(String(refresh[0])).toBe('https://graph.threads.com/refresh_access_token?grant_type=th_refresh_token&access_token=private-token');
+    expect(await unseal(account().token_cipher, secret)).toBe('renewed-token');
+    expect(account()).toMatchObject({ status: 'connected', source: 'manual' });
+    expect(account().token_refreshed_at).toBeTruthy();
+  });
+  it('does not refresh tokens with more than 14 days left, unknown or past expiry', async () => {
+    const fetcher = mockConnection();
+    for (const value of [new Date(Date.now() + 30 * 86400000).toISOString(), null, new Date(Date.now() - 1000).toISOString()]) {
+      sqlite.prepare("UPDATE threads_accounts SET token_expires_at=?, status='connected'").run(value);
+      await runTokenRenewal(env);
+    }
+    expect(fetcher.mock.calls.some(c => String(c[0]).includes('refresh_access_token'))).toBe(false);
+  });
+  it('marks reconnect-required without logging tokens or error bodies when a refresh fails, and does not retry', async () => {
+    sqlite.prepare('UPDATE threads_accounts SET token_expires_at=?').run(new Date(Date.now() + 5 * 86400000).toISOString());
+    const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetcher = vi.fn(async (url: string) => String(url).includes('refresh_access_token') ? Response.json({ error: { message: 'secret body private-token' } }, { status: 400 }) : (() => { throw new Error('unexpected'); })());
+    vi.stubGlobal('fetch', fetcher);
+    await runDailyConnectionCheck(env);
+    expect(account()).toMatchObject({ status: 'reauth_required', queue_paused: 1, last_error_code: 'token_refresh_failed' });
+    await runDailyConnectionCheck(env);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(logs.mock.calls)).not.toContain('private-token');
+    // Network failure is flagged for confirmation, not silently retried.
+    sqlite.prepare("UPDATE threads_accounts SET status='connected', last_error_code=NULL").run();
+    fetcher.mockImplementation(async () => { throw new Error('offline private-token'); });
+    await runTokenRenewal(env);
+    expect(account()).toMatchObject({ status: 'reauth_required', last_error_code: 'token_refresh_unconfirmed' });
+    logs.mockRestore();
+  });
 });

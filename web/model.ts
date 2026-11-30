@@ -42,6 +42,7 @@ export type Account = {
   id: string;
   username: string;
   status: string;
+  source?: string;
   queue_paused: number;
   pending_count: number;
   held_count?: number;
