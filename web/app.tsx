@@ -1,5 +1,7 @@
 import { Dashboard } from "./dashboard";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ThreadsTokenGuide, TokenFeedback } from "./connect-guide";
+import { inspectThreadsToken } from "./connect-hints";
 import { Button } from "@cloudflare/kumo/components/button";
 import {
   Composer,
@@ -1200,6 +1202,7 @@ export function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!token || busy) return;
+                  if (inspectThreadsToken(token).level === "error") return;
                   if (
                     dirty &&
                     !window.confirm(
@@ -1209,7 +1212,7 @@ export function App() {
                     return;
                   void run(async () => {
                     const profile = await api("/accounts", "POST", {
-                      accessToken: token,
+                      accessToken: inspectThreadsToken(token).normalized,
                     });
                     setToken("");
                     clearEditor();
@@ -1228,16 +1231,18 @@ export function App() {
                     disabled={busy}
                   />
                 </label>
+                <TokenFeedback value={token} />
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={busy || !token}
+                  disabled={busy || !token || inspectThreadsToken(token).level === "error"}
                 >
                   接続を確認して保存
                 </Button>
                 <p className="field-help">
                   同じアカウントなら、履歴を保持して接続を更新します。接続しただけでは投稿されません。
                 </p>
+                <ThreadsTokenGuide />
                 <a
                   className="text-link"
                   href={`${MANUAL}02-meta-app.md`}
