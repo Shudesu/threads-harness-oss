@@ -1047,6 +1047,43 @@ describe('Cloud login connection and token renewal', () => {
     expect(account().token_cipher).toBe(before);
     expect(fetcher.mock.calls.filter(c => String(c[0]).includes('/me?')).length).toBe(1); // only the daily recheck
   });
+  it('background pulls never revive a locally disconnected account or undo an operator pause; an explicit login does', async () => {
+    cloudEnv();
+    cloudFetch(connected());
+    await request('/cloud-connect/sync', 'POST');
+    await request('/accounts/123/disconnect', 'POST');
+    for (const run of [() => request('/cloud-connect/sync', 'POST'), () => runDailyConnectionCheck(env)]) {
+      cloudFetch(connected({ accessToken: 'rotated-token' }));
+      await run();
+      expect(account()).toMatchObject({ status: 'disconnected', queue_paused: 1, token_cipher: null });
+    }
+    cloudFetch(connected({ accessToken: 'explicit-token' }));
+    const explicit = await (await request('/cloud-connect/sync', 'POST', { explicit: true })).json() as any;
+    expect(explicit.data).toMatchObject({ result: 'connected', changed: true });
+    expect(account()).toMatchObject({ status: 'connected', queue_paused: 0 });
+  });
+  it('token rotation keeps an operator queue pause (resume stays explicit)', async () => {
+    cloudEnv();
+    cloudFetch(connected());
+    await request('/cloud-connect/sync', 'POST');
+    sqlite.prepare('UPDATE threads_accounts SET queue_paused=1').run();
+    cloudFetch(connected({ accessToken: 'rotated-token' }));
+    await runDailyConnectionCheck(env);
+    expect(await unseal(account().token_cipher, secret)).toBe('rotated-token');
+    expect(account()).toMatchObject({ status: 'connected', queue_paused: 1 });
+  });
+  it('a late refresh failure does not flag an account whose token was replaced meanwhile', async () => {
+    sqlite.prepare('UPDATE threads_accounts SET token_expires_at=?').run(new Date(Date.now() + 5 * 86400000).toISOString());
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (String(url).includes('refresh_access_token')) {
+        sqlite.prepare('UPDATE threads_accounts SET token_cipher=?').run('replaced-cipher'); // operator reconnects mid-flight
+        return Response.json({ error: {} }, { status: 400 });
+      }
+      throw new Error('unexpected');
+    }));
+    await runTokenRenewal(env);
+    expect(account()).toMatchObject({ status: 'connected', queue_paused: 0, last_error_code: null });
+  });
   it('refreshes a pasted long-lived token in its last 14 days via graph.threads.com', async () => {
     sqlite.prepare('UPDATE threads_accounts SET token_expires_at=?').run(new Date(Date.now() + 10 * 86400000).toISOString());
     const fetcher = mockConnection({ expires_at: Math.floor(Date.now() / 1000) + 5184000 });

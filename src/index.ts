@@ -116,7 +116,14 @@ export async function runDailyConnectionCheck(env: Bindings) {
 
 type VerifiedProfile = { id: string; username: string; tokenExpiresAt: string | null; dataAccessExpiresAt: string | null };
 /** Shared save path for pasted and Cloud-pulled tokens (encrypted; same account id updates in place). */
-async function saveAccount(env: Bindings, token: string, profile: VerifiedProfile, source: 'manual' | 'cloud') {
+async function saveAccount(env: Bindings, token: string, profile: VerifiedProfile, source: 'manual' | 'cloud', rotateOnly = false) {
+  if (rotateOnly) {
+    // Background credential renewal: swap the token only. Queue pauses and local disconnects are never undone here.
+    const cipher = await seal(token, env.TOKEN_ENCRYPTION_KEY);
+    const updated = await env.DB.prepare("UPDATE threads_accounts SET username=?, token_cipher=?, status='connected', token_expires_at=?, data_access_expires_at=?, permissions_checked_at=?, source=?, token_refreshed_at=?, last_error_code=NULL, last_error_kind=NULL, updated_at=? WHERE id=? AND status!='disconnected'")
+      .bind(profile.username, cipher, profile.tokenExpiresAt, profile.dataAccessExpiresAt, now(), source, now(), now(), profile.id).run();
+    if (updated.meta.changes) return;
+  }
   const priorPaused = await env.DB.prepare('SELECT queue_paused FROM threads_accounts WHERE id=?').bind(profile.id).first<{ queue_paused: number | null }>();
   const cipher = await seal(token, env.TOKEN_ENCRYPTION_KEY);
   await env.DB.prepare("INSERT INTO threads_accounts (id, username, token_cipher, token_expires_at, data_access_expires_at, permissions_checked_at, source, token_refreshed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET username=excluded.username, token_cipher=excluded.token_cipher, status='connected', token_expires_at=excluded.token_expires_at, data_access_expires_at=excluded.data_access_expires_at, permissions_checked_at=excluded.permissions_checked_at, source=excluded.source, token_refreshed_at=excluded.token_refreshed_at, last_error_code=NULL, last_error_kind=NULL, updated_at=excluded.updated_at")
@@ -125,15 +132,17 @@ async function saveAccount(env: Bindings, token: string, profile: VerifiedProfil
   // overdue ones stay held instead of publishing immediately (B-11).
   if (priorPaused?.queue_paused) await safeResumeQueue(env, profile.id);
 }
-export type CloudSync = { result: 'connected'; id: string; username: string; changed: boolean } | { result: 'not_connected' | 'unauthorized' | 'unavailable' | 'not_configured' };
+export type CloudSync = { result: 'connected'; id: string; username: string; changed: boolean } | { result: 'not_connected' | 'unauthorized' | 'unavailable' | 'not_configured' | 'disconnected' };
 const CLOUD_FLAG = 'cloud_reconnect_required';
 /** Pull the Cloud-held token and save it through the normal path. Skips re-verification when the token is unchanged. */
-export async function syncFromCloud(env: Bindings, pull = pullCloudConnection): Promise<CloudSync> {
+export async function syncFromCloud(env: Bindings, explicit = false, pull = pullCloudConnection): Promise<CloudSync> {
   if (!cloudAvailable(env)) return { result: 'not_configured' };
   validateEncryptionKey(env.TOKEN_ENCRYPTION_KEY ?? '');
   const pulled = await pull(env);
   if (pulled.state !== 'connected') return { result: pulled.state };
   if (pulled.accountId) {
+    // Background pulls never revive an account the operator disconnected; an explicit login does.
+    if (!explicit && (await env.DB.prepare("SELECT 1 AS x FROM threads_accounts WHERE id=? AND status='disconnected'").bind(pulled.accountId).first())) return { result: 'disconnected' };
     const existing = await env.DB.prepare("SELECT username, token_cipher, source, status, last_error_code FROM threads_accounts WHERE id=?").bind(pulled.accountId).first<{ username: string; token_cipher: string | null; source: string; status: string; last_error_code: string | null }>();
     if (existing?.token_cipher && existing.source === 'cloud' && existing.status === 'connected' && existing.last_error_code !== CLOUD_FLAG) {
       const same = await unseal(existing.token_cipher, env.TOKEN_ENCRYPTION_KEY).then(t => t === pulled.accessToken, () => false);
@@ -142,10 +151,12 @@ export async function syncFromCloud(env: Bindings, pull = pullCloudConnection): 
   }
   const profile = await verifyConnection(pulled.accessToken, env);
   if (pulled.accountId && profile.id !== pulled.accountId) throw new ThreadsError('token_user_mismatch', 'トークンのユーザー情報が一致しません。', 422);
-  await saveAccount(env, pulled.accessToken, profile, 'cloud');
+  if (!explicit && (await env.DB.prepare("SELECT 1 AS x FROM threads_accounts WHERE id=? AND status='disconnected'").bind(profile.id).first())) return { result: 'disconnected' };
+  await saveAccount(env, pulled.accessToken, profile, 'cloud', !explicit);
   return { result: 'connected', id: profile.id, username: profile.username, changed: true };
 }
 async function flagReconnect(env: Bindings, where: string, code: string, ...args: unknown[]) {
+  // `where` may include a ciphertext guard so a late failure cannot touch a token replaced meanwhile.
   await env.DB.prepare(`UPDATE threads_accounts SET status='reauth_required', queue_paused=1, last_error_code=?, last_error_kind='token_invalid', updated_at=? WHERE status='connected' AND ${where}`).bind(code, now(), ...args).run();
 }
 const RENEW_BEFORE_MS = 14 * 86400000;
@@ -165,11 +176,11 @@ export async function runTokenRenewal(env: Bindings) {
         const cipher = await seal(refreshed.accessToken, env.TOKEN_ENCRYPTION_KEY);
         await env.DB.prepare("UPDATE threads_accounts SET token_cipher=?, token_expires_at=?, token_refreshed_at=?, last_error_code=NULL, last_error_kind=NULL, updated_at=? WHERE id=? AND token_cipher=?").bind(cipher, refreshed.expiresAt, now(), now(), account.id, account.token_cipher).run();
       } else {
-        await flagReconnect(env, 'id=?', refreshed.definite ? 'token_refresh_failed' : 'token_refresh_unconfirmed', account.id);
+        await flagReconnect(env, 'id=? AND token_cipher=?', refreshed.definite ? 'token_refresh_failed' : 'token_refresh_unconfirmed', account.id, account.token_cipher);
       }
     } catch (error) {
       console.error(JSON.stringify({ event: 'token_refresh_failed', code: error instanceof ThreadsError ? error.code : 'internal_error' }));
-      await flagReconnect(env, 'id=?', 'token_refresh_unconfirmed', account.id);
+      await flagReconnect(env, 'id=? AND token_cipher=?', 'token_refresh_unconfirmed', account.id, account.token_cipher);
     }
   }
 }
@@ -278,7 +289,8 @@ app.get('/api/cloud-connect/status', c => {
   return c.json(ok({ available, startUrl: sameOrigin ? startUrl : null }));
 });
 app.post('/api/cloud-connect/sync', async c => {
-  const sync = await syncFromCloud(c.env);
+  const body = await c.req.json().catch(() => null) as { explicit?: unknown } | null;
+  const sync = await syncFromCloud(c.env, body?.explicit === true);
   return c.json(ok(sync.result === 'connected' ? { result: 'connected', id: sync.id, username: sync.username, changed: sync.changed } : { result: sync.result }));
 });
 app.post('/api/accounts/:id/check', async c => {

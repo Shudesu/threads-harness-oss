@@ -292,7 +292,9 @@ export function App() {
     );
     if (result !== "connected" && rows.some((a) => a.status === "connected") && !stale) return;
     try {
-      const synced = await api("/cloud-connect/sync", "POST");
+      const synced = await api("/cloud-connect/sync", "POST", {
+        explicit: result === "connected",
+      });
       if (synced.result === "connected") {
         await login(synced.id);
         setCloudMessage("");
@@ -656,7 +658,10 @@ export function App() {
                 className="form-stack"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void run(() => login());
+                  void run(async () => {
+                    await login();
+                    await cloudAutoSync();
+                  });
                 }}
               >
                 <label className="field">

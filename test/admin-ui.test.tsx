@@ -550,3 +550,17 @@ it("warns about a failed token renewal on the account page", async () => {
   nav("アカウント設定");
   expect(document.body.textContent).toContain("トークンの自動更新に失敗しました");
 });
+
+it("initializes Cloud login after signing in with the API key form", async () => {
+  sessionStorage.clear();
+  cloudStatus = { available: true, startUrl: "https://cloud.example.com/go?tenant=t" };
+  render(<App />);
+  fireEvent.change(screen.getByLabelText(/APIキー/), { target: { value: "typed-key" } });
+  fireEvent.submit(screen.getByLabelText(/APIキー/).closest("form")!);
+  await screen.findByRole("heading", { name: "ダッシュボード", level: 1 });
+  await waitFor(() =>
+    expect(calls.some((c) => c.path.startsWith("/api/cloud-connect/status"))).toBe(true),
+  );
+  nav("アカウント設定");
+  expect(screen.getByRole("link", { name: "Threadsでログイン" })).toBeTruthy();
+});
