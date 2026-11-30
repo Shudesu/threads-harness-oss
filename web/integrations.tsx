@@ -33,7 +33,7 @@ export function Integrations({
       <div className="alert alert-info">
         <strong>Threads Harnessは正式提供中です。</strong>
         <p>
-          接続・投稿・MCP/APIを利用できます。OAuthログイン、自動トークン更新、直接ファイルアップロードには未対応です。
+          接続・投稿・MCP/APIを利用できます。直接ファイルアップロードには未対応です。
         </p>
       </div>
       <div className="settings-grid">

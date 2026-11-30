@@ -3607,6 +3607,53 @@
           }
         }
       }
+    },
+    "/api/cloud-connect/status": {
+      "get": {
+        "operationId": "cloudConnectStatus",
+        "summary": "Cloudログイン接続の設定有無とボタンURLを返す",
+        "parameters": [
+          {
+            "name": "return",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "戻り先（同一オリジンのhttps管理画面URL）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cloud-connect/sync": {
+      "post": {
+        "operationId": "cloudConnectSync",
+        "summary": "CloudからThreadsトークンを取得して保存する（トークンは応答に含まない）",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

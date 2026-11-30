@@ -6,6 +6,9 @@
 - Require `threads_manage_replies` at connection time so replies and chain posts stop failing at publication time. Missing permissions keep failing the connection check with the named scope.
 - Add the per-account connection health contract `GET /api/connection-health` (`threads.token.expiry`, `threads.scopes`, `threads.queue.paused`, each with summary/evidence/nextAction) and the MCP `threads_connection_health` read tool. The dashboard next action now surfaces held overdue reservations.
 - Add a daily token expiry check (wrangler cron trigger plus `scheduled` handler) that re-verifies saved tokens through Meta, warns 7 days before expiry and stores the latest health snapshot per account (`threads_health_checks`).
+- Add "Log in with Threads" through Cloud: `GET /api/cloud-connect/status`, `POST /api/cloud-connect/sync`, automatic one-time pull on admin load and in the daily cron. Active only when `CLOUD_CONNECT_URL`, `CLOUD_CONNECT_TENANT_ID` and the `PROVIDER_CONNECT_SECRET` secret are set; manual token entry is unchanged.
+- Auto-refresh pasted long-lived tokens in their last 14 days (`graph.threads.com/refresh_access_token`) from the existing daily cron. A failed refresh or a Cloud-side disconnect sets the account to `reauth_required`, pauses its queue and is not retried automatically.
+- Migration 0009 adds `threads_accounts.source` and `token_refreshed_at`. Apply before deploying.
 - Migration 0008 adds `threads_posts.paused_hold` and the health snapshot table. Apply before deploying; no existing rows change behavior until their account reconnects.
 
 ## 0.2.1 — 2026-10-27
