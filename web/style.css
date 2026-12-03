@@ -182,6 +182,26 @@ code {
   text-decoration: underline;
   font-size: 13px;
 }
+.link-button-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 20px;
+  border-radius: 8px;
+  background: #0a7a3d;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.link-button-primary:hover {
+  background: #086732;
+}
+.link-button-primary:focus-visible {
+  outline: 3px solid #86d3a8;
+  outline-offset: 2px;
+}
 .harness-app {
   min-height: 100dvh;
 }

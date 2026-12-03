@@ -440,11 +440,11 @@ it("skip-to-content keeps the current page instead of routing back to the dashbo
 it("takes a fresh workspace from the empty dashboard to connection without publishing", async () => {
   accounts = [];
   await openApp();
-  fireEvent.click(screen.getByRole("button", { name: "アカウントを接続" }));
+  fireEvent.click(screen.getByRole("button", { name: "Threadsをつなぐ" }));
   fireEvent.change(screen.getByLabelText("Threadsアクセストークン"), {
     target: { value: "fixture-meta-token" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "接続を確認して保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "接続する" }));
   await screen.findByText("アカウントを接続しました。");
   expect(
     (screen.getByLabelText("Threadsアクセストークン") as HTMLInputElement)

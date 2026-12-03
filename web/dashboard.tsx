@@ -219,15 +219,13 @@ export function Dashboard({
         <p className="eyebrow">THREADS HARNESS</p>
         <h2>まずは、Threadsを接続しましょう。</h2>
         <p>
-          アカウントの接続から、下書き・予約・公開まで。
-          <br />
-          ひとつずつ確認しながら進められます。
+          つないだあとは、下書き・予約・公開までできます。
         </p>
         <ol className="onboarding-steps">
           <li>
             <span>1</span>
-            <strong>アカウントを接続</strong>
-            <p>Threadsのユーザートークンを登録</p>
+            <strong>Threadsをつなぐ（いまここ）</strong>
+            <p>Threadsで「許可」を押すだけ。約1分です</p>
           </li>
           <li>
             <span>2</span>
@@ -245,9 +243,9 @@ export function Dashboard({
           disabled={busy}
           onClick={() => navigate("accounts")}
         >
-          アカウントを接続
+          Threadsをつなぐ
         </Button>
-        <p className="field-help">接続しただけでは、投稿されません。</p>
+        <p className="field-help">つないだだけでは、投稿されません。</p>
         <div className="dashboard-news">
           <span>お知らせ</span>
           <p>Threads Harnessは正式提供中です。</p>

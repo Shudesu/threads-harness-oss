@@ -1002,7 +1002,7 @@ export function App() {
         {page === "integrations" && (
           <Integrations accounts={accounts} selected={selected} />
         )}
-        {page === "accounts" && (
+        {page === "accounts" && accounts.length > 0 && (
           <Panel
             title={`アカウント一覧（${accounts.length}件）`}
             description="同じ運用者のアカウントを追加できます。別のお客様は環境を分けてください。"
@@ -1047,6 +1047,7 @@ export function App() {
         )}
         {page === "accounts" && (
           <div className="settings-grid">
+            {accounts.length > 0 && (
             <div className="stack">
               <Panel title="接続状態">
                 {activeAccount ? (
@@ -1174,28 +1175,39 @@ export function App() {
               </Panel>
               {quotaPanel}
             </div>
+            )}
             <div className="stack">
             {cloud.available && cloud.startUrl && (
               <Panel
-                title="Threadsでログイン"
-                description="トークンを貼り付けず、Threadsで「許可」するだけで接続できます。"
+                title={
+                  accounts.length === 0
+                    ? "まず、Threadsでログイン（約1分）"
+                    : "Threadsでログイン"
+                }
+                description="トークンを貼り付けず、Threadsで「許可」を押すだけで接続できます。"
               >
                 {cloudMessage && (
                   <p role="alert" className="inline-alert alert-warning">
                     {cloudMessage}
                   </p>
                 )}
-                <a className="text-link" href={cloud.startUrl}>
+                <a className="link-button-primary" href={cloud.startUrl}>
                   Threadsでログイン
                 </a>
                 <p className="field-help">
-                  接続後のトークン更新はCloudが行います。ログインできない場合は、右のフォームから従来どおりトークンで接続できます。
+                  接続後のトークン更新はCloudが行います。ログインできないときだけ、{accounts.length === 0 ? "下" : "右"}のフォームからトークンで接続できます。
                 </p>
               </Panel>
             )}
             <Panel
-              title="Threadsアカウントを接続・更新"
-              description="Metaで発行したThreadsユーザーアクセストークンを使います。"
+              title={
+                accounts.length === 0
+                  ? cloud.available && cloud.startUrl
+                    ? "ログインできないとき：トークンで接続"
+                    : "Threadsアカウントを接続"
+                  : "Threadsアカウントを接続・更新"
+              }
+              description="Metaで発行したThreadsのアクセストークンを貼り付けます。"
             >
               <form
                 className="form-stack"
@@ -1237,8 +1249,13 @@ export function App() {
                   variant="primary"
                   disabled={busy || !token || inspectThreadsToken(token).level === "error"}
                 >
-                  接続を確認して保存
+                  {accounts.length === 0 ? "接続する" : "接続を確認して保存"}
                 </Button>
+                {!token && (
+                  <p className="field-help">
+                    上の欄にトークンを貼ると、このボタンが押せます。
+                  </p>
+                )}
                 <p className="field-help">
                   同じアカウントなら、履歴を保持して接続を更新します。接続しただけでは投稿されません。
                 </p>

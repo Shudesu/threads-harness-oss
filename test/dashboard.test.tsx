@@ -233,8 +233,8 @@ it("gives a new workspace a connection-first guide without fictitious statistics
       openGroup={vi.fn()}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "アカウントを接続" }));
+  fireEvent.click(screen.getByRole("button", { name: "Threadsをつなぐ" }));
   expect(navigate).toHaveBeenCalledWith("accounts");
-  expect(screen.getByText("接続しただけでは、投稿されません。")).toBeTruthy();
+  expect(screen.getByText("つないだだけでは、投稿されません。")).toBeTruthy();
   expect(screen.queryByRole("region", { name: "投稿の状況" })).toBeNull();
 });
